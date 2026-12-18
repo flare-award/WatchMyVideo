@@ -104,6 +104,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const settingsSpeed = $('settings-speed');
     const settingsQuality = $('settings-quality');
     const settingsSubtitlesMenu = $('settings-subtitles-menu');
+    const settingsFilters = $('settings-filters');
+    const settingsFilterCustom = $('settings-filter-custom');
+    const currentFilterLabel = $('current-filter-label');
+    const filterPresets = $('filter-presets');
+    const filterCustomGrid = $('filter-custom-grid');
+    const filterResetCustom = $('filter-reset-custom');
+    const temperatureOverlay = $('filter-temperature-overlay');
+    const grainOverlay = $('filter-grain-overlay');
+    const vignetteOverlay = $('filter-vignette-overlay');
+    const sharpenMatrix = $('wmv-sharpen-matrix');
     const currentSpeedLabel = $('current-speed-label');
     const currentQualityLabel = $('current-quality-label');
     const currentSubLabel = $('current-sub-label');
@@ -188,7 +198,44 @@ document.addEventListener('DOMContentLoaded', () => {
     let isMuted = false;
     let volumeBeforeMute = 0.5;
     let isBoosted = false;
-    let playbackSpeed = 1;
+    let playbackSpeed = (() => {
+        const stored = parseFloat(storageGet('wmv_playback_speed', '1'));
+        return Number.isFinite(stored) ? Math.min(2, Math.max(0.25, stored)) : 1;
+    })();
+    const FILTER_DEFAULTS = Object.freeze({ saturation: 100, hue: 0, temperature: 0, brightness: 100, contrast: 100, sharpness: 0, grain: 0, blur: 0, vignette: 0, invert: 0, glow: 0, sepia: 0 });
+    const FILTER_PRESET_CONFIG = Object.freeze({
+        original: { ...FILTER_DEFAULTS },
+        bw: { ...FILTER_DEFAULTS, saturation: 0, contrast: 108 },
+        warm: { ...FILTER_DEFAULTS, temperature: 34, saturation: 112, brightness: 102, sepia: 12 },
+        cool: { ...FILTER_DEFAULTS, temperature: -32, saturation: 108, contrast: 104 },
+        cinema: { ...FILTER_DEFAULTS, saturation: 86, contrast: 116, brightness: 96, temperature: 12, vignette: 22 },
+        vintage: { ...FILTER_DEFAULTS, saturation: 78, contrast: 92, brightness: 104, temperature: 28, sepia: 24, vignette: 18, grain: 12 },
+        vivid: { ...FILTER_DEFAULTS, saturation: 142, contrast: 108, brightness: 104, sharpness: 14 }
+    });
+    const FILTER_PRESET_LABELS = { original: 'Оригинал', bw: 'Ч/Б', warm: 'Тёплый', cool: 'Холодный', cinema: 'Кино', vintage: 'Винтаж', vivid: 'Яркий', custom: 'Свои настройки' };
+    function normalizeFilterSettings(value) {
+        const normalized = { ...FILTER_DEFAULTS };
+        for (const [key, fallback] of Object.entries(FILTER_DEFAULTS)) {
+            if (value && Number.isFinite(Number(value[key]))) normalized[key] = Number(value[key]);
+        }
+        normalized.saturation = Math.max(0, Math.min(200, normalized.saturation));
+        normalized.hue = Math.max(-180, Math.min(180, normalized.hue));
+        normalized.temperature = Math.max(-100, Math.min(100, normalized.temperature));
+        normalized.brightness = Math.max(50, Math.min(150, normalized.brightness));
+        normalized.contrast = Math.max(50, Math.min(150, normalized.contrast));
+        normalized.sharpness = Math.max(0, Math.min(100, normalized.sharpness));
+        normalized.grain = Math.max(0, Math.min(100, normalized.grain));
+        normalized.blur = Math.max(0, Math.min(10, normalized.blur));
+        normalized.vignette = Math.max(0, Math.min(100, normalized.vignette));
+        normalized.invert = Math.max(0, Math.min(100, normalized.invert));
+        normalized.glow = Math.max(0, Math.min(100, normalized.glow));
+        normalized.sepia = Math.max(0, Math.min(100, normalized.sepia));
+        return normalized;
+    }
+    const savedFilterState = storageGetJSON('wmv_video_filters', {});
+    let activeFilterPreset = FILTER_PRESET_CONFIG[savedFilterState?.preset] || savedFilterState?.preset === 'custom' ? savedFilterState.preset : 'original';
+    let customFilterSettings = normalizeFilterSettings(savedFilterState?.custom);
+    let currentFilterSettings = activeFilterPreset === 'custom' ? { ...customFilterSettings } : { ...FILTER_PRESET_CONFIG[activeFilterPreset] };
     let isLooping = false;
     let currentMode = 'youtube'; // 'player' | 'youtube' | 'tiktok'
     let idleTimer = null;
@@ -1189,6 +1236,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     video.addEventListener('loadedmetadata', () => {
+        // Re-assert the selected rate after metadata is ready; some decoders
+        // reset currentTime/current playbackRate while attaching a new source.
+        video.defaultPlaybackRate = playbackSpeed;
+        video.playbackRate = playbackSpeed;
         // Files produced by MediaRecorder (and some streams) report an infinite
         // duration until the element is seeked once — nudge it past the end so
         // the browser can compute the real duration.
@@ -1846,6 +1897,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (audioCoverTop) audioCoverTop.addEventListener('click', togglePlayPause);
 
     video.addEventListener('play', () => {
+        if (Math.abs(video.playbackRate - playbackSpeed) > 0.001) video.playbackRate = playbackSpeed;
         document.body.classList.remove('ambient-off');
         if (ensureBoostGraph()) resumeAudioContext();
         startFpsSampler();
@@ -1855,6 +1907,12 @@ document.addEventListener('DOMContentLoaded', () => {
         replayOverlay.classList.add('hidden');
         updateTkPausedBadge();
         if (video.readyState >= 2) flashCenterIcon('fa-solid fa-play');
+    });
+
+    video.addEventListener('ratechange', () => {
+        if (Math.abs(video.playbackRate - playbackSpeed) > 0.001) {
+            video.playbackRate = playbackSpeed;
+        }
     });
 
     video.addEventListener('pause', () => {
@@ -2118,7 +2176,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function setPlaybackSpeed(speed) {
-        playbackSpeed = clampSpeed(speed);
+        playbackSpeed = clampSpeed(Number(speed));
+        storageSet('wmv_playback_speed', playbackSpeed);
         video.defaultPlaybackRate = playbackSpeed;
         video.playbackRate = playbackSpeed;
         setChevronValue(currentSpeedLabel, speedDisplayName(playbackSpeed));
@@ -2155,6 +2214,111 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!pill) return;
         setPlaybackSpeed(parseFloat(pill.getAttribute('data-speed')));
     });
+    // Restore both the native media rate and its visible controls on startup.
+    setPlaybackSpeed(playbackSpeed);
+
+    function updateFilterLabel() {
+        const label = FILTER_PRESET_LABELS[activeFilterPreset] || FILTER_PRESET_LABELS.original;
+        setChevronValue(currentFilterLabel, label);
+    }
+
+    function paintFilterControls() {
+        if (!filterCustomGrid) return;
+        filterCustomGrid.querySelectorAll('[data-filter-control]').forEach((input) => {
+            const key = input.dataset.filterControl;
+            const value = currentFilterSettings[key];
+            input.value = String(value);
+            const output = input.closest('.filter-control')?.querySelector('output');
+            if (!output) return;
+            const suffix = key === 'hue' ? '°' : key === 'temperature' ? '' : key === 'blur' ? 'px' : '%';
+            const shown = key === 'blur' ? Number(value).toFixed(1) : String(Math.round(value));
+            output.textContent = key === 'temperature' && value > 0 ? `+${shown}${suffix}` : `${shown}${suffix}`;
+        });
+    }
+
+    function persistFilterSettings() {
+        storageSetJSON('wmv_video_filters', { preset: activeFilterPreset, custom: customFilterSettings });
+    }
+
+    function applyVideoFilters() {
+        const s = currentFilterSettings;
+        const root = playerWrapper;
+        root.style.setProperty('--wmv-filter-brightness', String(s.brightness / 100));
+        root.style.setProperty('--wmv-filter-contrast', String(s.contrast / 100));
+        root.style.setProperty('--wmv-filter-saturation', String(s.saturation / 100));
+        root.style.setProperty('--wmv-filter-hue', `${s.hue}deg`);
+        root.style.setProperty('--wmv-filter-sepia', String(s.sepia / 100));
+        root.style.setProperty('--wmv-filter-invert', String(s.invert / 100));
+        root.style.setProperty('--wmv-filter-blur', `${s.blur}px`);
+        root.style.setProperty('--wmv-filter-glow-radius', `${(s.glow / 100) * 20}px`);
+        root.style.setProperty('--wmv-filter-glow-alpha', String((s.glow / 100) * 0.64));
+        root.style.setProperty('--wmv-filter-vignette-opacity', String((s.vignette / 100) * 0.86));
+        root.style.setProperty('--wmv-filter-grain-opacity', String((s.grain / 100) * 0.28));
+        const temp = s.temperature;
+        root.style.setProperty('--wmv-filter-temperature-color', temp >= 0 ? 'rgb(255, 151, 64)' : 'rgb(86, 164, 255)');
+        root.style.setProperty('--wmv-filter-temperature-opacity', String(Math.abs(temp) / 100 * 0.38));
+        if (sharpenMatrix) {
+            const amount = (s.sharpness / 100) * 0.42;
+            sharpenMatrix.setAttribute('kernelMatrix', `0 ${-amount} 0 ${-amount} ${1 + amount * 4} ${-amount} 0 ${-amount} 0`);
+        }
+        const isActive = Object.keys(FILTER_DEFAULTS).some((key) => currentFilterSettings[key] !== FILTER_DEFAULTS[key]);
+        root.classList.toggle('filters-active', isActive);
+        updateFilterLabel();
+    }
+
+    function setFilterPreset(name) {
+        if (!FILTER_PRESET_CONFIG[name]) return;
+        activeFilterPreset = name;
+        currentFilterSettings = { ...FILTER_PRESET_CONFIG[name] };
+        paintFilterControls();
+        applyVideoFilters();
+        filterPresets.querySelectorAll('[data-filter-preset]').forEach((button) => {
+            button.classList.toggle('active', button.dataset.filterPreset === name);
+        });
+        persistFilterSettings();
+    }
+
+    filterPresets.addEventListener('click', (e) => {
+        if (e.target.closest('[data-action="filter-custom"]')) {
+            paintFilterControls();
+            switchSettingsView(settingsFilterCustom);
+            return;
+        }
+        const preset = e.target.closest('[data-filter-preset]')?.dataset.filterPreset;
+        if (preset) setFilterPreset(preset);
+    });
+
+    filterCustomGrid.addEventListener('input', (e) => {
+        const input = e.target.closest('[data-filter-control]');
+        if (!input) return;
+        const key = input.dataset.filterControl;
+        const value = Number(input.value);
+        if (!Number.isFinite(value) || !(key in FILTER_DEFAULTS)) return;
+        customFilterSettings = normalizeFilterSettings({ ...currentFilterSettings, [key]: value });
+        currentFilterSettings = { ...customFilterSettings };
+        activeFilterPreset = 'custom';
+        filterPresets.querySelectorAll('[data-filter-preset]').forEach((button) => button.classList.remove('active'));
+        paintFilterControls();
+        applyVideoFilters();
+        persistFilterSettings();
+    });
+
+    filterResetCustom.addEventListener('click', () => {
+        customFilterSettings = { ...FILTER_DEFAULTS };
+        currentFilterSettings = { ...customFilterSettings };
+        activeFilterPreset = 'custom';
+        paintFilterControls();
+        applyVideoFilters();
+        persistFilterSettings();
+    });
+
+    setFilterPreset(activeFilterPreset);
+    customFilterSettings = normalizeFilterSettings(savedFilterState?.custom);
+    if (activeFilterPreset === 'custom') {
+        currentFilterSettings = { ...customFilterSettings };
+        paintFilterControls();
+        applyVideoFilters();
+    }
 
     pitchCheckbox.addEventListener('change', (e) => {
         video.preservesPitch = e.target.checked;
@@ -4307,7 +4471,9 @@ void main() {
         'settings-speed': 384,
         'settings-quality': 320,
         'settings-subtitles-menu': 304,
-        'settings-sleep': 304
+        'settings-sleep': 304,
+        'settings-filters': 352,
+        'settings-filter-custom': 392
     };
     let settingsMorphTimer = 0;
 
@@ -4336,7 +4502,7 @@ void main() {
             return;
         }
 
-        const isBack = viewElement === settingsMain;
+        const isBack = viewElement === settingsMain || viewElement === settingsFilters;
         const startWidth = settingsMenu.offsetWidth;
         const startHeight = settingsMenu.offsetHeight;
         const maxWidth = Math.max(260, ((playerWrapper && playerWrapper.clientWidth) || window.innerWidth) - 32);
@@ -4380,6 +4546,7 @@ void main() {
             if (action === 'speed') switchSettingsView(settingsSpeed);
             else if (action === 'quality') switchSettingsView(settingsQuality);
             else if (action === 'subtitles-menu') switchSettingsView(settingsSubtitlesMenu);
+            else if (action === 'filters') switchSettingsView(settingsFilters);
             else if (action === 'sleep') {
                 renderSleepOptions();
                 paintSleepLabel();
@@ -4550,7 +4717,7 @@ void main() {
     updateQualityUI();
     updateSubtitlesMenu();
     setVolume(0.5);
-    setPlaybackSpeed(1);
+    setPlaybackSpeed(playbackSpeed);
     renderSuggestions();
     refreshSocialUI();
     renderComments();

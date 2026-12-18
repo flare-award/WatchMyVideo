@@ -4,12 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="max-age=0, must-revalidate">
-    <title>WatchMyVideo</title>
+    <title>WatchMyVideo — Локальный видеоплеер в стиле YouTube и TikTok</title>
     <meta name="theme-color" content="#0f0f0f">
     <meta name="description" content="WatchMyVideo — локальный видеоплеер в стиле YouTube и TikTok. Открывайте свои видеофайлы прямо в браузере: никакой загрузки на сервер.">
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=14">
+    <link rel="stylesheet" href="style.css?v=15">
     <script>
         // Boot watchdog: if the app dropped partway (stale cached assets,
         // blocked script), say so instead of failing silently.
@@ -95,6 +95,9 @@
 
                             <div id="loading-spinner" class="loading-spinner hidden"><div class="spinner"></div></div>
                             <canvas id="quality-canvas" class="quality-canvas" aria-hidden="true"></canvas>
+                            <div id="filter-temperature-overlay" class="filter-effect-overlay filter-temperature-overlay" aria-hidden="true"></div>
+                            <div id="filter-grain-overlay" class="filter-effect-overlay filter-grain-overlay" aria-hidden="true"></div>
+                            <div id="filter-vignette-overlay" class="filter-effect-overlay filter-vignette-overlay" aria-hidden="true"></div>
                             <img id="audio-cover" class="audio-cover hidden" alt="" aria-hidden="true">
                             <div id="tk-paused-badge" class="tk-paused-badge" aria-hidden="true"><i class="fa-solid fa-play"></i></div>
                             <div id="center-flash" class="center-flash" aria-hidden="true"><i id="center-flash-icon" class="fa-solid fa-play"></i></div>
@@ -287,6 +290,10 @@
                                         <span class="setting-label"><i class="fa-solid fa-sliders"></i> Качество</span>
                                         <span class="setting-value" id="current-quality-label">Авто <i class="fa-solid fa-chevron-right"></i></span>
                                     </div>
+                                    <div class="settings-item" data-action="filters" role="menuitem" tabindex="0">
+                                        <span class="setting-label"><i class="fa-solid fa-wand-magic-sparkles"></i> Фильтры</span>
+                                        <span class="setting-value" id="current-filter-label">Оригинал <i class="fa-solid fa-chevron-right"></i></span>
+                                    </div>
                                 </div>
                                 <div class="settings-view hidden" id="settings-sleep">
                                     <div class="settings-submenu-header">
@@ -336,6 +343,41 @@
                                         <button class="back-btn" type="button" data-back="settings-main"><i class="fa-solid fa-chevron-left"></i> <span>Субтитры</span></button>
                                     </div>
                                     <div class="settings-options" id="subtitles-options-list"></div>
+                                </div>
+                                <div class="settings-view hidden" id="settings-filters">
+                                    <div class="settings-submenu-header">
+                                        <button class="back-btn" type="button" data-back="settings-main"><i class="fa-solid fa-chevron-left"></i> <span>Фильтры</span></button>
+                                    </div>
+                                    <div class="filter-presets" id="filter-presets" role="group" aria-label="Готовые фильтры">
+                                        <button class="filter-preset" type="button" data-filter-preset="original"><span class="filter-swatch filter-swatch-original"></span><span>Оригинал</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="bw"><span class="filter-swatch filter-swatch-bw"></span><span>Ч/Б</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="warm"><span class="filter-swatch filter-swatch-warm"></span><span>Тёплый</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="cool"><span class="filter-swatch filter-swatch-cool"></span><span>Холодный</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="cinema"><span class="filter-swatch filter-swatch-cinema"></span><span>Кино</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="vintage"><span class="filter-swatch filter-swatch-vintage"></span><span>Винтаж</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset" type="button" data-filter-preset="vivid"><span class="filter-swatch filter-swatch-vivid"></span><span>Яркий</span><i class="fa-solid fa-check"></i></button>
+                                        <button class="filter-preset filter-preset-custom" type="button" data-action="filter-custom"><span class="filter-swatch filter-swatch-custom"><i class="fa-solid fa-sliders"></i></span><span>Настроить вручную</span><i class="fa-solid fa-chevron-right"></i></button>
+                                    </div>
+                                </div>
+                                <div class="settings-view hidden" id="settings-filter-custom">
+                                    <div class="settings-submenu-header">
+                                        <button class="back-btn" type="button" data-back="settings-filters"><i class="fa-solid fa-chevron-left"></i> <span>Свои настройки</span></button>
+                                    </div>
+                                    <div class="filter-custom-grid" id="filter-custom-grid">
+                                        <label class="filter-control"><span>Насыщенность <output></output></span><input type="range" min="0" max="200" value="100" step="1" data-filter-control="saturation"></label>
+                                        <label class="filter-control"><span>Тон <output></output></span><input type="range" min="-180" max="180" value="0" step="1" data-filter-control="hue"></label>
+                                        <label class="filter-control"><span>Температура <output></output></span><input type="range" min="-100" max="100" value="0" step="1" data-filter-control="temperature"></label>
+                                        <label class="filter-control"><span>Яркость <output></output></span><input type="range" min="50" max="150" value="100" step="1" data-filter-control="brightness"></label>
+                                        <label class="filter-control"><span>Контраст <output></output></span><input type="range" min="50" max="150" value="100" step="1" data-filter-control="contrast"></label>
+                                        <label class="filter-control"><span>Резкость <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="sharpness"></label>
+                                        <label class="filter-control"><span>Зерно <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="grain"></label>
+                                        <label class="filter-control"><span>Размытие <output></output></span><input type="range" min="0" max="10" value="0" step="0.1" data-filter-control="blur"></label>
+                                        <label class="filter-control"><span>Виньетка <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="vignette"></label>
+                                        <label class="filter-control"><span>Инверсия <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="invert"></label>
+                                        <label class="filter-control"><span>Свечение <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="glow"></label>
+                                        <label class="filter-control"><span>Сепия <output></output></span><input type="range" min="0" max="100" value="0" step="1" data-filter-control="sepia"></label>
+                                    </div>
+                                    <button class="filter-reset-btn" id="filter-reset-custom" type="button"><i class="fa-solid fa-rotate-left"></i> Сбросить настройки</button>
                                 </div>
                             </div>
 
@@ -509,6 +551,7 @@
     <!-- Toast -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script src="app.js?v=14"></script>
+    <svg class="filter-definitions" aria-hidden="true" focusable="false"><filter id="wmv-sharpen-filter" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB"><feConvolveMatrix id="wmv-sharpen-matrix" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" preserveAlpha="true"/></filter></svg>
+    <script src="app.js?v=15"></script>
 </body>
 </html>
