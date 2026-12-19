@@ -271,8 +271,11 @@ document.addEventListener('DOMContentLoaded', () => {
     let subtitleTracks = [];
     let currentSubtitleTrackId = 'off';
 
-    // Suggestions feed (session-scoped)
+    // Suggestions feed (session-scoped); cap live File/object-URL references so
+    // opening many large videos cannot keep all of their backing stores alive.
+    const MAX_RECENT_VIDEOS = 12;
     let recentVideos = [];
+    let thumbnailCaptureCancel = null;
 
     // =========================================================
     //  Storage helpers (localStorage, private-mode safe)
@@ -728,7 +731,15 @@ document.addEventListener('DOMContentLoaded', () => {
         stopQualityProxy();
         qualitiesComputed = false;
         resetFpsSampler();
-        if (!opts.audio) probeFpsFromUrl(sourceUrl, videoKey);
+        if (!opts.audio) {
+            const recent = recentVideos.find((entry) => entry.key === videoKey);
+            if (recent && Number.isFinite(recent.fps) && recent.fps > 0) {
+                knownFps = recent.fps;
+                fpsFromFile = true;
+            } else if (opts.file) {
+                probeFpsFromFile(opts.file, videoKey);
+            }
+        }
         currentQualityKey = 'original';
         leaveSheetMode();
         if (settingsMenu) settingsMenu.classList.add('hidden');
@@ -830,8 +841,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 startPlaybackSession(url, key, file.name, file.size, { audio: true, coverUrl, created: file.lastModified || null });
             });
         } else {
-            registerRecentVideo({ key, title: stripExtension(file.name), url, isDemo: false, size: file.size, created: file.lastModified || null });
-            startPlaybackSession(url, key, file.name, file.size, { audio: false, created: file.lastModified || null });
+            registerRecentVideo({ key, title: stripExtension(file.name), url, isDemo: false, size: file.size, created: file.lastModified || null, file });
+            startPlaybackSession(url, key, file.name, file.size, { audio: false, created: file.lastModified || null, file });
         }
     }
 
@@ -927,13 +938,38 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================
     //  "Недавно опубликованные" — лента = ваши локальные видео
     // =========================================================
+    function releaseRecentVideo(entry) {
+        if (!entry) return;
+        const sourceUrl = entry.url;
+        const coverUrl = entry.thumb;
+        // Defer a tick: registration runs immediately before the new session
+        // swaps src, so the old current URL becomes unused moments later.
+        entry.file = null;
+        window.setTimeout(() => {
+            if (sourceUrl && sourceUrl !== currentFileUrl && sourceUrl.startsWith('blob:') &&
+                !recentVideos.some((v) => v.url === sourceUrl)) {
+                URL.revokeObjectURL(sourceUrl);
+            }
+            const coverInUse = audioCover && audioCover.src === coverUrl;
+            if (coverUrl && coverUrl.startsWith('blob:') && !coverInUse &&
+                !recentVideos.some((v) => v.thumb === coverUrl)) {
+                URL.revokeObjectURL(coverUrl);
+            }
+        }, 0);
+    }
+
     function registerRecentVideo(entry) {
         ensureVideoStats(entry.key);
         const existing = recentVideos.findIndex((v) => v.key === entry.key);
         if (existing !== -1) {
-            recentVideos.splice(existing, 1);
+            const [previous] = recentVideos.splice(existing, 1);
+            if (previous.url !== entry.url) releaseRecentVideo(previous);
         }
         recentVideos.unshift(entry);
+        while (recentVideos.length > MAX_RECENT_VIDEOS) {
+            const removed = recentVideos.pop();
+            releaseRecentVideo(removed);
+        }
         entry.hue = hueFromString(entry.title);
         entry.durationLabel = '';
         if (!entry.thumb) {
@@ -1049,7 +1085,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // Filter out legacy demo entries stored by earlier builds — the demo is gone.
             if (!v.isDemo) {
                 item.addEventListener('click', () => {
-                    startPlaybackSession(v.url, v.key, v.title, v.size, { created: v.created || null });
+                    startPlaybackSession(v.url, v.key, v.title, v.size, { created: v.created || null, file: v.file || null, audio: !!v.isAudio, coverUrl: v.isAudio ? v.thumb : null });
                 });
             } else {
                 item.remove();
@@ -1061,7 +1097,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function captureThumbnail(entry) {
         return new Promise((resolve, reject) => {
+            if (thumbnailCaptureCancel) thumbnailCaptureCancel();
             let done = false;
+            let cancel = null;
+            const tv = thumbVideo;
             const finish = (err) => {
                 if (done) return;
                 done = true;
@@ -1069,9 +1108,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 tv.removeEventListener('seeked', onSeeked);
                 tv.removeEventListener('error', onError);
                 tv.removeEventListener('loadedmetadata', onMeta);
+                if (thumbnailCaptureCancel === cancel) thumbnailCaptureCancel = null;
                 if (err) reject(err); else resolve();
             };
-            const tv = thumbVideo;
+            cancel = () => finish(new Error('thumbnail superseded'));
+            thumbnailCaptureCancel = cancel;
             const onMeta = () => {
                 const duration = isFinite(tv.duration) ? tv.duration : 0;
                 entry.durationLabel = duration ? formatTime(duration) : '';
@@ -2243,15 +2284,17 @@ document.addEventListener('DOMContentLoaded', () => {
     function applyVideoFilters() {
         const s = currentFilterSettings;
         const root = playerWrapper;
-        root.style.setProperty('--wmv-filter-brightness', String(s.brightness / 100));
-        root.style.setProperty('--wmv-filter-contrast', String(s.contrast / 100));
-        root.style.setProperty('--wmv-filter-saturation', String(s.saturation / 100));
-        root.style.setProperty('--wmv-filter-hue', `${s.hue}deg`);
-        root.style.setProperty('--wmv-filter-sepia', String(s.sepia / 100));
-        root.style.setProperty('--wmv-filter-invert', String(s.invert / 100));
-        root.style.setProperty('--wmv-filter-blur', `${s.blur}px`);
-        root.style.setProperty('--wmv-filter-glow-radius', `${(s.glow / 100) * 20}px`);
-        root.style.setProperty('--wmv-filter-glow-alpha', String((s.glow / 100) * 0.64));
+        const cssFilters = [];
+        if (s.brightness !== 100) cssFilters.push(`brightness(${s.brightness / 100})`);
+        if (s.contrast !== 100) cssFilters.push(`contrast(${s.contrast / 100})`);
+        if (s.saturation !== 100) cssFilters.push(`saturate(${s.saturation / 100})`);
+        if (s.hue !== 0) cssFilters.push(`hue-rotate(${s.hue}deg)`);
+        if (s.sepia !== 0) cssFilters.push(`sepia(${s.sepia / 100})`);
+        if (s.invert !== 0) cssFilters.push(`invert(${s.invert / 100})`);
+        if (s.blur !== 0) cssFilters.push(`blur(${s.blur}px)`);
+        if (s.glow !== 0) cssFilters.push(`drop-shadow(0 0 ${(s.glow / 100) * 20}px rgba(255,255,255,${(s.glow / 100) * 0.64}))`);
+        if (s.sharpness !== 0) cssFilters.push('url(#wmv-sharpen-filter)');
+        root.style.setProperty('--wmv-filter-css', cssFilters.length ? cssFilters.join(' ') : 'none');
         root.style.setProperty('--wmv-filter-vignette-opacity', String((s.vignette / 100) * 0.86));
         root.style.setProperty('--wmv-filter-grain-opacity', String((s.grain / 100) * 0.28));
         const temp = s.temperature;
@@ -2372,8 +2415,36 @@ document.addEventListener('DOMContentLoaded', () => {
     // Best-effort — any structural surprise falls back to the generated cover.
     async function extractMp4Cover(file) {
         try {
-            const buf = await file.arrayBuffer();
-            const dv = new DataView(buf);
+            // Walk only atom headers, skipping media payload without reading it.
+            // A full file.arrayBuffer() here duplicated multi-GB audio/video files.
+            let offset = 0;
+            let guard = 0;
+            let moovBuffer = null;
+            while (offset + 8 <= file.size && guard++ < 4096) {
+                const headerBytes = await file.slice(offset, Math.min(file.size, offset + 16)).arrayBuffer();
+                if (headerBytes.byteLength < 8) break;
+                const headerView = new DataView(headerBytes);
+                let size = headerView.getUint32(0);
+                const type = String.fromCharCode(headerView.getUint8(4), headerView.getUint8(5), headerView.getUint8(6), headerView.getUint8(7));
+                let headerSize = 8;
+                if (size === 1) {
+                    if (headerView.byteLength < 16) break;
+                    size = Number(headerView.getBigUint64(8));
+                    headerSize = 16;
+                } else if (size === 0) {
+                    size = file.size - offset;
+                }
+                if (size < headerSize || offset + size > file.size) break;
+                if (type === 'moov') {
+                    // Cover metadata is normally small; cap corrupt/absurd atoms.
+                    if (size > 32 * 1024 * 1024) return null;
+                    moovBuffer = await file.slice(offset, offset + size).arrayBuffer();
+                    break;
+                }
+                offset += size;
+            }
+            if (!moovBuffer) return null;
+            const dv = new DataView(moovBuffer);
             const len = dv.byteLength;
             const typeOf = (off) => String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3));
             const readAtoms = (start, end) => {
@@ -2405,8 +2476,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!dataAtom) return null;
             const imgStart = dataAtom.start + 8; // 1B type + 3B locale + 4B reserved
             const imgEnd = dataAtom.end;
-            if (imgEnd - imgStart < 32) return null;
-            const bytes = new Uint8Array(buf.slice(imgStart, imgEnd));
+            if (imgEnd - imgStart < 32 || imgEnd - imgStart > 8 * 1024 * 1024) return null;
+            const bytes = new Uint8Array(moovBuffer.slice(imgStart, imgEnd));
             const mime = bytes[0] === 0x89 ? 'image/png' : (bytes[0] === 0xff ? 'image/jpeg' : null);
             return mime ? new Blob([bytes], { type: mime }) : null;
         } catch (_) {
@@ -2420,13 +2491,17 @@ document.addEventListener('DOMContentLoaded', () => {
             if (ext === 'mp4' || ext === 'm4a' || ext === 'm4b' || ext === 'aac' || ext === 'mov') {
                 return await extractMp4Cover(file);
             }
-            const buf = await file.arrayBuffer();
-            const view = new DataView(buf);
-            if (view.byteLength < 10) return null;
-            if (view.getUint8(0) !== 0x49 || view.getUint8(1) !== 0x44 || view.getUint8(2) !== 0x33) return null; // "ID3"
-            const major = view.getUint8(3);
-            const sizeBytes = [6, 7, 8, 9].map((i) => view.getUint8(i));
+            const head = new DataView(await file.slice(0, Math.min(file.size, 10)).arrayBuffer());
+            if (head.byteLength < 10) return null;
+            if (head.getUint8(0) !== 0x49 || head.getUint8(1) !== 0x44 || head.getUint8(2) !== 0x33) return null; // "ID3"
+            const major = head.getUint8(3);
+            const sizeBytes = [6, 7, 8, 9].map((i) => head.getUint8(i));
             const tagSize = ((sizeBytes[0] & 0x7f) << 21) | ((sizeBytes[1] & 0x7f) << 14) | ((sizeBytes[2] & 0x7f) << 7) | (sizeBytes[3] & 0x7f);
+            // ID3 artwork is typically a few MB at most. Refuse pathological tags
+            // rather than making a second huge in-memory copy of an audio file.
+            if (tagSize > 16 * 1024 * 1024) return null;
+            const buf = await file.slice(0, Math.min(file.size, 10 + tagSize)).arrayBuffer();
+            const view = new DataView(buf);
             let offset = 10;
             const end = Math.min(view.byteLength, 10 + tagSize);
             const flags = view.getUint8(5);
@@ -3166,6 +3241,8 @@ document.addEventListener('DOMContentLoaded', () => {
             else if (size === 0) size = blob.size - offset;
             if (size < header) break;
             if (type === 'moof') {
+                // Timing data is tiny in valid files; cap allocations from malformed atoms.
+                if (size > 32 * 1024 * 1024) return null;
                 moofs++;
                 const view = new DataView(await blob.slice(offset + header, offset + size).arrayBuffer());
                 for (const traf of boxIter(view, 0, view.byteLength)) {
@@ -3237,6 +3314,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 else if (size === 0) size = blob.size - offset;
                 if (size < header) break;
                 if (type === 'moov') {
+                    // A normal moov is small. Don't allow corrupt metadata to
+                    // turn a best-effort probe into a huge transient allocation.
+                    if (size > 32 * 1024 * 1024) return null;
                     const moov = new DataView(await blob.slice(offset + header, offset + size).arrayBuffer());
                     let videoTrack = null;
                     for (const trak of boxIter(moov, 0, moov.byteLength)) {
@@ -3257,13 +3337,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    async function probeFpsFromUrl(url, key) {
+    async function probeFpsFromFile(file, key) {
         try {
-            const blob = await (await fetch(url)).blob();
-            const fps = await readContainerFps(blob);
+            // Parse the File directly with bounded Blob.slice() reads. Fetching a
+            // blob: URL and calling Response.blob() cloned the *entire* video into
+            // memory, which could cost several GB for a large local recording.
+            const fps = await readContainerFps(file);
             if (!fps || key !== currentVideoKey) return; // stale session — ignore
             const snapped = snapFpsValue(fps);
             if (snapped >= 10 && snapped <= 500) {
+                const entry = recentVideos.find((item) => item.key === key);
+                if (entry) entry.fps = snapped;
                 fpsFromFile = true;
                 if (knownFps !== snapped) {
                     knownFps = snapped;
@@ -3272,6 +3356,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         } catch (_) { /* the presentation sampler remains as fallback */ }
+        finally {
+            // Once the bounded metadata scan is done, don't retain the File in
+            // the recent list; the blob URL is enough to replay it.
+            const entry = recentVideos.find((item) => item.key === key);
+            if (entry && entry.file === file) entry.file = null;
+        }
     }
 
     function startFpsSampler() {
@@ -3635,7 +3725,6 @@ void main() {
 
     function drawQualityFrameGL() {
         const gl = glCtx;
-        qualityCanvas.style.filter = 'none';
         gl.useProgram(glProgram);
         const isFourK = degradeState.active && degradeState.mode === 'fourk';
         if (isFourK) {
@@ -3721,14 +3810,12 @@ void main() {
             const pat = qualityCtx.createPattern(noiseTile, 'repeat');
             if (pat) { qualityCtx.fillStyle = pat; qualityCtx.fillRect(0, 0, w, h); }
             qualityCtx.globalAlpha = 1;
-            qualityCanvas.style.filter = 'none';
             return;
         }
         qualityCtx.filter = 'none';
         qualityCtx.imageSmoothingEnabled = true;
         qualityCtx.imageSmoothingQuality = 'high';
         qualityCtx.drawImage(video, 0, 0, w, h);
-        qualityCanvas.style.filter = 'none';
     }
 
     let qualityCanvasHeight = 0;

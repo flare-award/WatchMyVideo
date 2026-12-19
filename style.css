@@ -782,15 +782,7 @@ body.mode-tiktok .player-wrapper {
 
 #video-element,
 #quality-canvas {
-    filter: brightness(var(--wmv-filter-brightness, 1))
-        contrast(var(--wmv-filter-contrast, 1))
-        saturate(var(--wmv-filter-saturation, 1))
-        hue-rotate(var(--wmv-filter-hue, 0deg))
-        sepia(var(--wmv-filter-sepia, 0))
-        invert(var(--wmv-filter-invert, 0))
-        blur(var(--wmv-filter-blur, 0px))
-        drop-shadow(0 0 var(--wmv-filter-glow-radius, 0px) rgba(255,255,255,var(--wmv-filter-glow-alpha, 0)))
-        url(#wmv-sharpen-filter);
+    filter: var(--wmv-filter-css, none);
 }
 
 .filter-effect-overlay {
